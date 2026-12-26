@@ -1,5 +1,7 @@
 // ================= KONFIGURASI AMAN =================
 const APP_CONFIG = {
+    appVersion: '2.1.0',
+
     // URL MAIN WEBHOOK (Script 1)
     googleAppsScriptWebhook: "https://script.google.com/macros/s/AKfycbw5yuRCJla7st-ZR2L77g9Idb29IwahI_fwuW1hhNNmvJGihDGUDbVHsmHmwcxZpA9cVQ/exec",
     
@@ -9,6 +11,9 @@ const APP_CONFIG = {
     allowedImageTypes: ['image/png', 'image/jpeg', 'image/webp'],
     maxImageSize: 10 * 1024 * 1024
 };
+
+const appVersionBadge = document.getElementById('appVersionBadge');
+if (appVersionBadge) appVersionBadge.textContent = `VERSI ${APP_CONFIG.appVersion}`;
 
 const TARGET_LAPORAN = 9;
 
@@ -22,11 +27,9 @@ let driveReportRequestId = 0;
 let activeDriveReportKey = "";
 let loadedDriveReportKey = "";
 let tanggalWaktu = "";
-let narrativeDatePrefix = "";
 let submittedDates = [];
 let desaCounter = {};
 let deferredPrompt = null;
-let swWaiting = null;
 const canvasPlaceholderImage = new Image();
 canvasPlaceholderImage.src = 'icons/favicon-96x96.png';
 
@@ -50,7 +53,40 @@ function safeLocalStorageSet(key, value) {
     }
 }
 
-function showNotification(message, type = 'info') {
+function getNarasiArchiveKey(desaName, monthYear) {
+    return `dukopsNarasiArchive:${desaName}:${monthYear}`;
+}
+
+function getNarasiArchive(desaName, monthYear) {
+    const saved = safeLocalStorageGet(getNarasiArchiveKey(desaName, monthYear), []);
+    return Array.isArray(saved) ? saved.slice(-TARGET_LAPORAN) : [];
+}
+
+function buildCombinedNarasi(desaName, monthYear, narasiContent, reportNumber) {
+    if (reportNumber < 1 || reportNumber > TARGET_LAPORAN) return null;
+
+    let archive = getNarasiArchive(desaName, monthYear);
+    if (reportNumber === 1) archive = [];
+    while (archive.length < reportNumber - 1) archive.push("");
+    if (archive.length >= reportNumber) archive = archive.slice(0, reportNumber - 1);
+    archive.push(narasiContent);
+
+    if (reportNumber === TARGET_LAPORAN) {
+        return {
+            archive,
+            combinedText: archive.filter(Boolean).join('\n\n')
+        };
+    }
+
+    return { archive, combinedText: null };
+}
+
+function saveNarasiArchive(desaName, monthYear, archive) {
+    if (!Array.isArray(archive)) return;
+    safeLocalStorageSet(getNarasiArchiveKey(desaName, monthYear), archive.slice(-TARGET_LAPORAN));
+}
+
+function showNotification(message, type = 'info', duration = 3000) {
     const toast = document.getElementById('win98Toast');
     if (toast) {
         toast.textContent = message;
@@ -61,7 +97,7 @@ function showNotification(message, type = 'info') {
         clearTimeout(toast._timer);
         toast._timer = setTimeout(() => {
             toast.classList.remove('show');
-        }, 3000);
+        }, duration);
         return;
     }
 
@@ -79,8 +115,22 @@ function showNotification(message, type = 'info') {
     fallback.style.fontWeight = '600';
     fallback.textContent = message;
     document.body.appendChild(fallback);
-    setTimeout(() => fallback.remove(), 3000);
+    setTimeout(() => fallback.remove(), duration);
 }
+
+const APP_UPDATE_NOTICE_KEY = 'dukopsAppUpdateNotice';
+function showAppUpdateNotice() {
+    try {
+        if (sessionStorage.getItem(APP_UPDATE_NOTICE_KEY) !== APP_CONFIG.appVersion) return;
+        sessionStorage.removeItem(APP_UPDATE_NOTICE_KEY);
+    } catch (error) {
+        return;
+    }
+
+    showNotification(`✅ Aplikasi telah diperbarui ke versi ${APP_CONFIG.appVersion}`, 'success', 5000);
+}
+
+document.addEventListener('DOMContentLoaded', showAppUpdateNotice);
 
 canvasPlaceholderImage.onload = function() {
     const canvas = document.getElementById('canvas');
@@ -93,27 +143,32 @@ function isStandaloneMode() { return window.matchMedia('(display-mode: standalon
 function updateInstallButtonState() {
     const btn = getInstallButton();
     if (!btn) return;
-    if (swWaiting) {
-        btn.style.display = 'flex';
-        btn.innerHTML = '<i class="fas fa-sync-alt"></i> Update';
+    if (isStandaloneMode()) {
+        btn.style.display = 'none';
         return;
     }
-    if (!isStandaloneMode() && deferredPrompt) {
+    if (deferredPrompt) {
         btn.style.display = 'flex';
         btn.innerHTML = '<i class="fas fa-download"></i> Install App';
+        btn.removeAttribute('aria-label');
+        return;
+    }
+    if (isMobileDevice) {
+        btn.style.display = 'flex';
+        btn.innerHTML = '<i class="fas fa-circle-info"></i> Cara Install';
+        btn.setAttribute('aria-label', 'Petunjuk memasang aplikasi di perangkat ini');
         return;
     }
     btn.style.display = 'none';
 }
 
-function setWaitingServiceWorker(worker) {
-    swWaiting = worker;
-    updateInstallButtonState();
-    showNotification('⚡ Update tersedia! Tekan tombol untuk memperbarui.', 'success');
-}
-
 let currentApp = null;
-let isMobileDevice = /Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini/i.test(navigator.userAgent);
+function isIOSDevice() {
+    return /iPhone|iPad|iPod/i.test(navigator.userAgent)
+        || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+}
+let isMobileDevice = /Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini/i.test(navigator.userAgent)
+    || isIOSDevice();
 const isAndroidDevice = /Android/i.test(navigator.userAgent);
 
 if (isAndroidDevice) { document.documentElement.classList.add('android-device'); }
@@ -463,8 +518,15 @@ function setupInstallPrompt() {
     });
     if (btn) {
         btn.addEventListener('click', async () => {
-            if (swWaiting) { swWaiting.postMessage({ type: 'SKIP_WAITING' }); return; }
-            if (!deferredPrompt) return;
+            if (!deferredPrompt) {
+                showNotification(
+                    isIOSDevice()
+                        ? 'Di Safari, ketuk Bagikan lalu pilih “Tambahkan ke Layar Utama”.'
+                        : 'Buka menu browser ⋮ lalu pilih “Install app” atau “Tambahkan ke layar utama”.',
+                    'info'
+                );
+                return;
+            }
             deferredPrompt.prompt();
             const { outcome } = await deferredPrompt.userChoice;
             if (outcome === 'accepted') {
@@ -478,12 +540,9 @@ function setupInstallPrompt() {
     window.addEventListener('load', updateInstallButtonState);
     document.addEventListener('visibilitychange', updateInstallButtonState);
     window.addEventListener('focus', updateInstallButtonState);
-    if ('serviceWorker' in navigator) {
-        navigator.serviceWorker.addEventListener('controllerchange', () => {
-            swWaiting = null; updateInstallButtonState(); window.location.reload();
-        });
-    }
 }
+
+setupInstallPrompt();
 
 // ================= FUNGSI DUKOPS =================
 async function initializeApp() {
@@ -496,9 +555,7 @@ async function initializeApp() {
             if (tanggalEl) tanggalEl.value = '';
             updateDatePreview();
         } catch (e) {}
-        setupInstallPrompt();
         resetCanvas();
-        setTimeout(() => { showNotification('✅ Sistem siap digunakan!', 'success'); }, 500);
     } catch (error) { console.error("Init error:", error); }
 }
 
@@ -611,7 +668,7 @@ async function loadSelectedDesa() {
 
     selectedDesa = selectedOption.getAttribute('data-raw-name') || selectedOption.textContent || '';
     kordinatList = []; currentKoordinat = "";
-    updateKegiatanLabel(); updateNarrativePrefix(); updateDesaHeaderImage(selectedDesa);
+    updateKegiatanLabel(); updateDesaHeaderImage(selectedDesa);
 
     const desaInfo = normalizeDesaName(selectedDesa);
     const previewDesaEl = document.getElementById('previewDesa');
@@ -648,14 +705,13 @@ async function loadSelectedDesa() {
         
         kordinatList = coordinates.map(coord => `${String(coord.lat).replace(/,/g, '.')},${String(coord.lon).replace(/,/g, '.')},${coord.elevation || ''}`);
         pickRandomKoordinat();
-        showNotification(`Koordinat ${desaInfo.cleanName} dimuat (${kordinatList.length} titik)`, "success");
     } catch (error) {
         if (requestId !== desaCoordinatesRequestId) return;
         if (previewKordinatEl) previewKordinatEl.textContent = "Gagal memuat koordinat";
     } finally {
         if (requestId === desaCoordinatesRequestId) {
             if (loading) loading.style.display = 'none';
-            updatePreview(); updateNarrativePrefix(); checkInputCompletion();
+            updatePreview(); checkInputCompletion();
         }
     }
 }
@@ -694,7 +750,7 @@ function previewImage() {
                     img = new Image(); showNotification("Foto portrait tidak diperbolehkan.", "warning"); checkInputCompletion(); return;
                 }
                 if (kordinatList.length > 0) pickRandomKoordinat();
-                updatePreview(); updateNarrativePrefix();
+                updatePreview();
             };
             img.onerror = function() { showNotification("Gagal memuat gambar", "error"); gambarInput.value = ""; };
         };
@@ -726,7 +782,6 @@ function updateDatePreview() {
         const displayText = formatNarrativeDateTime(date);
         if (label) label.textContent = displayText;
         if (display) display.textContent = displayText;
-        updateNarrativePrefix();
     } else {
         if (display) display.textContent = 'INPUT TANGGAL';
         if (!tglEl) {
@@ -751,21 +806,6 @@ function formatNarrativeDateTime(date) {
     const dateText = date.toLocaleDateString('id-ID', { weekday: 'long', day: '2-digit', month: 'long', year: 'numeric' });
     const timeText = date.toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false }).replace(/:/g, '.');
     return `${dateText}, ${timeText} Wita`;
-}
-
-function updateNarrativePrefix() {
-    const narasiEl = document.getElementById('narasi');
-    if (!narasiEl || !selectedDesa || !tanggalWaktu || !img || !img.src || !img.complete || !img.naturalWidth) return;
-    const date = new Date(tanggalWaktu);
-    const dateText = date.toLocaleDateString('id-ID', { weekday: 'long', day: '2-digit', month: 'long', year: 'numeric' });
-    const nextPrefix = `${dateText}    Babinsa ${normalizeDesaName(selectedDesa).cleanName} `;
-    const currentText = narasiEl.value || '';
-    if (!currentText || currentText === narrativeDatePrefix) { narasiEl.value = nextPrefix; }
-    else if (narrativeDatePrefix && currentText.startsWith(narrativeDatePrefix)) { narasiEl.value = nextPrefix + currentText.slice(narrativeDatePrefix.length); }
-    else { return; }
-    narrativeDatePrefix = nextPrefix;
-    narasiEl.setSelectionRange(narasiEl.value.length, narasiEl.value.length);
-    autoResizeNarasi(narasiEl); checkInputCompletion();
 }
 
 function openDatePicker(event) {
@@ -878,8 +918,12 @@ async function processSubmission() {
         const zipFileNameForDownload = `${baseFileName}.zip`;
 
         const formattedDate = date.toLocaleDateString('id-ID', { weekday: 'long', day: '2-digit', month: 'long', year: 'numeric' });
-        const narasiWithoutDate = narrativeDatePrefix && narasi.startsWith(narrativeDatePrefix) ? narasi.slice(narrativeDatePrefix.length) : narasi;
-        const narasiContent = `${formattedDate}\tBabinsa ${namaDesa} ${narasiWithoutDate.trimStart()}`;
+        const narasiContent = `${formattedDate}\tBabinsa ${namaDesa} ${narasi.trimStart()}`;
+        const counterEntry = desaCounter[selectedDesa];
+        const reportNumber = counterEntry && counterEntry.month === monthYear
+            ? Math.max(1, Number(counterEntry.count || 0) + 1)
+            : 1;
+        const narasiResult = buildCombinedNarasi(namaDesa, monthYear, narasiContent, reportNumber);
 
         // === 1. KOMPRES FOTO KE JPEG (RESIZE 1280px + QUALITY 85%) ===
         const MAX_DIMENSION = 1280;
@@ -914,6 +958,9 @@ async function processSubmission() {
         zip.file(`${baseFileName}.jpg`, jpgBase64, { base64: true });
         zip.file(`${baseFileName}.txt`, narasiContent);
         zip.file(`${baseFileName}.json`, JSON.stringify(watermarkData, null, 2));
+        if (narasiResult?.combinedText) {
+            zip.file('gabungan narasi.txt', narasiResult.combinedText);
+        }
 
         const content = await zip.generateAsync({ type: "blob" });
 
@@ -923,10 +970,26 @@ async function processSubmission() {
         document.body.appendChild(a); a.click(); document.body.removeChild(a);
         setTimeout(() => URL.revokeObjectURL(objectUrl), 0);
 
+        try {
+            const syncId = `dukops:${namaDesa.toLocaleLowerCase('id-ID')}:${year}-${monthNum}-${day}`;
+            await window.DukopsReportSync.enqueue({
+                id: syncId,
+                village: namaDesa,
+                date: `${year}-${monthNum}-${day}`,
+                blob: content
+            });
+        } catch (syncError) {
+            console.error('Gagal mengantrekan sinkronisasi dokumentasi:', syncError);
+            showNotification(`Laporan tersimpan, tetapi belum tersinkron ke dokumentasi: ${syncError.message}`, "warning");
+        }
+
         const driveUploaded = await uploadToGoogleDrive(content, zipFileNameForDownload, selectedDesa, date);
 
         if (driveUploaded) {
             let desaData = updateDesaCounter(selectedDesa, zipFileNameForDownload);
+            if (narasiResult?.archive) {
+                saveNarasiArchive(namaDesa, monthYear, narasiResult.archive);
+            }
             const driveCount = await updateDriveReportLog(true);
             if (Number.isInteger(driveCount)) { desaData = desaCounter[selectedDesa]; }
             saveLastSuccessfulReport(desaInfo.original, desaData.count, monthYear);
@@ -950,7 +1013,6 @@ function clearInputsAfterSuccessfulSend() {
     img = new Image(); tanggalWaktu = "";
     const tanggalWaktuEl = document.getElementById('tanggalWaktu'); if (tanggalWaktuEl) tanggalWaktuEl.value = "";
     const narasiEl = document.getElementById('narasi'); if (narasiEl) narasiEl.value = "";
-    narrativeDatePrefix = "";
     const gambarEl = document.getElementById('gambar'); if (gambarEl) gambarEl.value = "";
     const gambarNama = document.getElementById('gambarNama'); if (gambarNama) gambarNama.textContent = "Belum ada foto dipilih";
     updatePreview(); resetCanvas(); checkInputCompletion();
@@ -993,7 +1055,7 @@ function resetForm() {
     const previewDesaEl = document.getElementById('previewDesa'); if (previewDesaEl) previewDesaEl.textContent = "";
     const previewKordinatEl = document.getElementById('previewKordinat'); if (previewKordinatEl) previewKordinatEl.textContent = "";
     const narasiEl = document.getElementById('narasi'); if (narasiEl) narasiEl.value = "";
-    narrativeDatePrefix = ""; updateKegiatanLabel();
+    updateKegiatanLabel();
     const gambarEl = document.getElementById('gambar'); if (gambarEl) gambarEl.value = "";
     const tanggalWaktuEl = document.getElementById('tanggalWaktu'); if (tanggalWaktuEl) tanggalWaktuEl.value = "";
     const label = document.getElementById('tanggalWaktuLabelText'); if (label) label.textContent = 'Pilih tanggal & waktu';
@@ -1153,14 +1215,44 @@ function showThankYouPopup(desaName, count) { }
 
 // ================= SERVICE WORKER =================
 const isFileProtocol = getIsFileProtocol();
+function activateWaitingServiceWorker(registration) {
+    if (registration.waiting && navigator.serviceWorker.controller) {
+        registration.waiting.postMessage({ type: 'SKIP_WAITING' });
+    }
+}
+
 if (!isFileProtocol && 'serviceWorker' in navigator) {
     window.addEventListener('load', function() {
-        navigator.serviceWorker.register('sw.js').then(function(registration) {
+        navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).then(function(registration) {
             if (registration.active) console.log('✅ Service Worker is active!');
-            if (registration.waiting) setWaitingServiceWorker(registration.waiting);
+            if (navigator.serviceWorker.controller) {
+                let refreshing = false;
+                navigator.serviceWorker.addEventListener('controllerchange', function() {
+                    if (refreshing) return;
+                    refreshing = true;
+                    try { sessionStorage.setItem(APP_UPDATE_NOTICE_KEY, APP_CONFIG.appVersion); } catch (error) {}
+                    window.location.reload();
+                });
+            }
+            const checkForUpdates = function() {
+                registration.update().catch(function(error) {
+                    console.warn('❌ Service Worker update check failed:', error);
+                });
+            };
             registration.addEventListener('updatefound', function() {
                 const newWorker = registration.installing;
-                if (newWorker) { newWorker.addEventListener('statechange', function() { if (newWorker.state === 'installed' && navigator.serviceWorker.controller) setWaitingServiceWorker(newWorker); }); }
+                if (newWorker) {
+                    newWorker.addEventListener('statechange', function() {
+                        if (newWorker.state === 'installed' && navigator.serviceWorker.controller) {
+                            activateWaitingServiceWorker(registration);
+                        }
+                    });
+                }
+            });
+            activateWaitingServiceWorker(registration);
+            checkForUpdates();
+            document.addEventListener('visibilitychange', function() {
+                if (document.visibilityState === 'visible') checkForUpdates();
             });
         }).catch(function(error) { console.log('❌ SW registration failed:', error); });
     });

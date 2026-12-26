@@ -1,164 +1,153 @@
-// sw.js - Service Worker untuk DUKOPS
-const CACHE_NAME = 'dukops-v30';
-
-const urlsToCache = [
+// Service worker for DUKOPS
+const CACHE_NAME = 'dukops-v55';
+const CDN_URLS = [
+    'https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js',
+    'https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css',
+    'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2'
+];
+const CDN_HOSTS = new Set(['cdnjs.cloudflare.com', 'cdn.jsdelivr.net']);
+const PRECACHE_URLS = [
     'index.html',
-    'app.js',
+    'aktivasi.html',
     'thankyou.html',
+    'app.js',
+    'html2canvas.min.js',
+    'site.webmanifest',
     'js/indonesian-voice.js',
-    'header/header-background.png',
-    'kamuflase.png',
+    'js/report-sync.js',
+    'js/thankyou-speech.js',
     'css/main.css',
-    'icons/favicon-96x96.png',
+    'css/action-buttons.css',
+    'css/attendance.css',
+    'css/base.css',
+    'css/buttons.css',
+    'css/cursor.css',
+    'css/form.css',
+    'css/hanpangan.css',
+    'css/header.css',
+    'css/navigation.css',
+    'css/notification.css',
+    'css/popup.css',
+    'css/preview-fixes.css',
+    'css/remove-tabs.css',
+    'css/responsive.css',
+    'css/slider-volume.css',
+    'css/splash.css',
+    'css/tab-absen.css',
+    'css/thankyou-popup.css',
+    'data/desa-list.json',
+    'data/local-data.js',
+    'data/coordinates/Ambengan.json',
+    'data/coordinates/Gitgit.json',
+    'data/coordinates/Kayu%20Putih.json',
+    'data/coordinates/Padang%20Bulia.json',
+    'data/coordinates/Pancasari.json',
+    'data/coordinates/Panji%20Anom.json',
+    'data/coordinates/Panji.json',
+    'data/coordinates/Pegadungan.json',
+    'data/coordinates/Pegayaman.json',
+    'data/coordinates/Sambangan.json',
+    'data/coordinates/Selat.json',
+    'data/coordinates/Silangjana.json',
+    'data/coordinates/Sukasada.json',
+    'data/coordinates/Tegallinggah.json',
+    'data/coordinates/Wanagiri.json',
+    'running-txt/running.txt',
+    'header/header-background.png',
+    'header/kamuflase.png',
+    'logo/logo-1.png',
+    'icons/favicon.ico',
     'icons/favicon.svg',
-    'site.webmanifest'
+    'icons/favicon-16x16.png',
+    'icons/favicon-32x32.png',
+    'icons/favicon-96x96.png',
+    'icons/apple-touch-icon.png',
+    'icons/web-app-manifest-192x192.png',
+    'icons/web-app-manifest-512x512.png',
+    'fonts/SpecialElite-Regular.ttf'
 ];
 
-// ============================================================
-// INSTALL - Caching assets
-// ============================================================
+async function cacheOfflineDependency(cache, url) {
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 10000);
+    try {
+        const response = await fetch(url, { signal: controller.signal });
+        if (response.ok || response.type === 'opaque') {
+            await cache.put(url, response);
+        } else {
+            console.warn(`Could not cache offline dependency (${response.status}): ${url}`);
+        }
+    } catch (error) {
+        console.warn(`Could not cache offline dependency: ${url}`, error);
+    } finally {
+        clearTimeout(timeout);
+    }
+}
+
 self.addEventListener('install', event => {
-    console.log('🔧 SW Install event triggered');
-    event.waitUntil(
-        caches.open(CACHE_NAME)
-            .then(cache => {
-                console.log('📦 Caching DUKOPS assets...');
-                return cache.addAll(urlsToCache)
-                    .then(() => {
-                        console.log('✅ All assets cached successfully!');
-                    })
-                    .catch(err => {
-                        console.error('❌ Failed to cache some assets:', err);
-                    });
-            })
-            .then(() => {
-                console.log('✅ SW Install complete, skipWaiting...');
-                return self.skipWaiting();
-            })
-    );
+    event.waitUntil((async () => {
+        const cache = await caches.open(CACHE_NAME);
+        const appShell = PRECACHE_URLS.map(path => new URL(path, self.registration.scope).href);
+        await cache.addAll(appShell);
+
+        await Promise.all(CDN_URLS.map(url => cacheOfflineDependency(cache, url)));
+    })());
 });
 
-// ============================================================
-// ACTIVATE - Clean old caches
-// ============================================================
 self.addEventListener('activate', event => {
-    console.log('🔧 SW Activate event triggered');
     event.waitUntil(
-        caches.keys().then(cacheNames => {
-            return Promise.all(
-                cacheNames.map(cacheName => {
-                    if (cacheName !== CACHE_NAME) {
-                        console.log('🗑️ Deleting old cache:', cacheName);
-                        return caches.delete(cacheName);
-                    }
-                })
-            );
-        }).then(() => {
-            console.log('✅ SW Activated, claiming clients...');
-            return self.clients.claim();
-        })
+        caches.keys().then(cacheNames => Promise.all(
+            cacheNames.map(cacheName => cacheName.startsWith('dukops-') && cacheName !== CACHE_NAME ? caches.delete(cacheName) : Promise.resolve())
+        )).then(() => self.clients.claim())
     );
 });
 
 self.addEventListener('message', event => {
-    if (event.data && event.data.type === 'SKIP_WAITING') {
-        self.skipWaiting();
-    }
+    if (event.data && event.data.type === 'SKIP_WAITING') self.skipWaiting();
 });
 
-// ============================================================
-// FETCH - Cache-first strategy
-// ============================================================
 self.addEventListener('fetch', event => {
-    const url = new URL(event.request.url);
-    
-    // Skip cross-origin requests
-    if (url.origin !== self.location.origin) {
+    const request = event.request;
+    const url = new URL(request.url);
+    if (request.method !== 'GET' || (url.origin !== self.location.origin && !CDN_HOSTS.has(url.hostname))) return;
+
+    if (request.mode === 'navigate') {
+        event.respondWith((async () => {
+            try {
+                const response = await fetch(request);
+                if (response && response.ok) {
+                    const cache = await caches.open(CACHE_NAME);
+                    await cache.put(request, response.clone());
+                }
+                return response;
+            } catch (error) {
+                const cachedPage = await caches.match(request, { ignoreSearch: true })
+                    || await caches.match(new URL('index.html', self.registration.scope).href);
+                if (cachedPage) return cachedPage;
+                return new Response('Anda sedang offline. Hubungkan perangkat ke internet lalu coba lagi.', {
+                    status: 503,
+                    headers: { 'Content-Type': 'text/plain; charset=utf-8' }
+                });
+            }
+        })());
         return;
     }
 
-    console.log('🌐 Fetching:', url.pathname);
-
-    event.respondWith(
-        caches.match(event.request)
-            .then(response => {
-                if (response) {
-                    console.log('✅ Cache hit:', url.pathname);
-                    return response;
-                }
-                console.log('📡 Network fetch:', url.pathname);
-                return fetch(event.request).catch(() => {
-                    console.log('⚠️ Offline fallback for:', url.pathname);
-                    const acceptsHtml = event.request.headers.get('accept')?.includes('text/html');
-                    const isNavigation = event.request.mode === 'navigate';
-                    if (isNavigation || acceptsHtml) {
-                        return new Response(`
-                            <!DOCTYPE html>
-                            <html lang="id">
-                            <head>
-                                <meta charset="UTF-8">
-                                <meta name="viewport" content="width=device-width, initial-scale=1.0">
-                                <title>DUKOPS - Offline</title>
-                                <style>
-                                    * { margin:0; padding:0; box-sizing:border-box; }
-                                    body {
-                                        font-family: Roboto, 'Droid Sans', 'Noto Sans', Arial, sans-serif;
-                                        background: #0a1a0a;
-                                        color: #e0e8e0;
-                                        display: flex;
-                                        align-items: center;
-                                        justify-content: center;
-                                        min-height: 100vh;
-                                        padding: 20px;
-                                        text-align: center;
-                                    }
-                                    .offline-box {
-                                        background: #1a2a1a;
-                                        border: 2px solid #4CAF50;
-                                        border-radius: 16px;
-                                        padding: 40px;
-                                        max-width: 400px;
-                                        width: 100%;
-                                    }
-                                    .offline-icon { font-size: 64px; margin-bottom: 20px; }
-                                    h1 { color: #4CAF50; font-size: 24px; margin-bottom: 10px; }
-                                    p { color: #889988; font-size: 14px; line-height: 1.6; margin-bottom: 20px; }
-                                    .btn-retry {
-                                        background: #4CAF50;
-                                        color: #0a1a0a;
-                                        border: none;
-                                        padding: 12px 30px;
-                                        border-radius: 8px;
-                                        font-size: 16px;
-                                        font-weight: bold;
-                                    }
-                                    .btn-retry:hover { background: #66bb6a; }
-                                    .status { font-size: 12px; color: #556655; margin-top: 15px; }
-                                </style>
-                            </head>
-                            <body>
-                                <div class="offline-box">
-                                    <div class="offline-icon">📡</div>
-                                    <h1>DUKOPS BABINSA</h1>
-                                    <p>Anda sedang <strong>offline</strong>.<br>Silakan periksa koneksi internet Anda.</p>
-                                    <button class="btn-retry" onclick="location.reload()">🔄 COBA LAGI</button>
-                                    <div class="status">DUKOPS BABINSA</div>
-                                </div>
-                            </body>
-                            </html>
-                        `, {
-                            status: 200,
-                            headers: { 'Content-Type': 'text/html' }
-                        });
-                    }
-                    return new Response('', {
-                        status: 503,
-                        statusText: 'Service Unavailable'
-                    });
-                });
-            })
-    );
+    event.respondWith((async () => {
+        const cached = await caches.match(request, { ignoreSearch: true });
+        if (cached) return cached;
+        try {
+            const response = await fetch(request);
+            if (response && (response.ok || response.type === 'opaque')) {
+                const cache = await caches.open(CACHE_NAME);
+                await cache.put(request, response.clone());
+            }
+            return response;
+        } catch (error) {
+            return new Response('Offline: resource is not cached.', {
+                status: 503,
+                headers: { 'Content-Type': 'text/plain; charset=utf-8' }
+            });
+        }
+    })());
 });
-
-console.log('📱 DUKOPS Service Worker loaded (v4)');
-console.log('📦 Cache name:', CACHE_NAME);
